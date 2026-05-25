@@ -1,0 +1,28 @@
+\begin{table}[H]
+\centering
+\caption{各规模下不同版本的最短运行时间汇总}\label{tab:best}
+\begin{tabular}{rrlrr}
+\toprule
+$n$ & 线程数 & 版本 & 最短时间/ms & 相对 serial 加速比\\
+\midrule
+256 & 1 & serial & 0.5591 & 1.0000\\
+256 & 1 & serial\_avx & 0.5202 & 1.0748\\
+256 & 1 & pthread & 0.7978 & 0.7008\\
+256 & 1 & openmp & 0.6459 & 0.8656\\
+256 & 1 & pthread\_avx & 1.1489 & 0.4866\\
+256 & 1 & openmp\_avx & 1.3572 & 0.4120\\
+512 & 1 & serial & 5.9510 & 1.0000\\
+512 & 1 & serial\_avx & 5.2729 & 1.1286\\
+512 & 1 & pthread & 5.2965 & 1.1236\\
+512 & 1 & openmp & 5.3182 & 1.1190\\
+512 & 1 & pthread\_avx & 9.7719 & 0.6090\\
+512 & 1 & openmp\_avx & 10.5792 & 0.5625\\
+1024 & 1 & serial & 48.0032 & 1.0000\\
+1024 & 1 & serial\_avx & 43.8743 & 1.0941\\
+1024 & 1 & pthread & 42.7917 & 1.1218\\
+1024 & 1 & openmp & 47.7291 & 1.0057\\
+1024 & 2 & pthread\_avx & 78.3233 & 0.6129\\
+1024 & 1 & openmp\_avx & 74.8523 & 0.6413\\
+\bottomrule
+\end{tabular}
+\end{table}

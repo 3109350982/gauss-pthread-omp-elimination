@@ -1,0 +1,350 @@
+
+\documentclass[a4paper]{article}
+
+\input{style/ch_xelatex.tex}
+\input{style/scala.tex}
+
+\graphicspath{ {images/} }
+
+\usepackage{ctex}
+\usepackage{graphicx}
+\usepackage{color,framed}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{amssymb}
+\usepackage{enumerate}
+\usepackage{xcolor}
+\usepackage{bm}
+\usepackage{lastpage}
+\usepackage{fancyhdr}
+\usepackage{tabularx}
+\usepackage{geometry}
+\usepackage{graphics}
+\usepackage{subfigure}
+\usepackage{float}
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{url}
+
+\lstset{
+  breaklines=true,
+  basicstyle=\small\ttfamily,
+  keywordstyle=\color{blue!70}\bfseries,
+  commentstyle=\color{red!50!green!50!blue!50},
+  stringstyle=\ttfamily,
+  extendedchars=false,
+  linewidth=\textwidth,
+  numbers=left,
+  numberstyle=\tiny\color{blue!50},
+  frame=trbl,
+  rulesepcolor=\color{red!20!green!20!blue!20},
+  tabsize=4
+}
+
+\geometry{a4paper,left=2.3cm,right=2.3cm,top=2.7cm,bottom=2.7cm}
+
+\pagestyle{fancy}
+\lhead{\kaishu \leftmark}
+\rhead{\kaishu 并行程序设计实验报告}
+\lfoot{}
+\cfoot{\thepage}
+\rfoot{}
+\renewcommand{\headrulewidth}{0.1pt}
+\renewcommand{\footrulewidth}{0pt}
+\newcommand{\HRule}{\rule{\linewidth}{0.5mm}}
+\setlength{\textfloatsep}{10mm}
+
+\begin{document}
+\renewcommand{\contentsname}{目\ 录}
+\renewcommand{\appendixname}{附录}
+\renewcommand{\refname}{参考文献}
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\renewcommand{\today}{\number\year 年 \number\month 月 \number\day 日}
+
+\begin{titlepage}
+    \begin{center}
+    \includegraphics[width=0.8\textwidth]{NKU.png}\\[1cm]
+    \vspace{20mm}
+    \textbf{\huge\textbf{\kaishu{计算机学院}}}\\[0.5cm]
+    \textbf{\huge{\kaishu{并行程序设计实验报告}}}\\[2.3cm]
+    \textbf{\Huge\textbf{\kaishu{普通高斯消去算法的 Pthread 与 OpenMP 并行化}}}
+
+    \vspace{\fill}
+    \centering
+    \textsc{\LARGE \kaishu{姓名\ :\ 林科融}}\\[0.5cm]
+    \textsc{\LARGE \kaishu{学号\ :\ 2413121}}\\[0.5cm]
+    \textsc{\LARGE \kaishu{专业\ :\ 计算机科学与技术}}\\[0.5cm]
+    \textsc{\Large \kaishu{GitHub 项目链接\ :\ \underline{\hspace{8cm}}}}\\[0.5cm]
+
+    \vfill
+    {\Large \today}
+    \end{center}
+\end{titlepage}
+
+\numberwithin{figure}{section}
+\numberwithin{table}{section}
+\renewcommand{\thefigure}{\thesection.\arabic{figure}}
+\renewcommand{\thetable}{\thesection.\arabic{table}}
+\cfoot{\thepage\ of \pageref{LastPage}}
+
+\clearpage
+\tableofcontents
+\newpage
+
+\section{实验目的}
+
+本实验继续选择普通高斯消去法作为并行化对象，在上一阶段 SIMD 实验的基础上，完成 x86 平台上的基础 Pthread 和 OpenMP 并行化实验，并考察多线程与 AVX SIMD 结合后的性能表现。实验目标如下：
+
+\begin{enumerate}
+  \item 分析普通高斯消去算法的数据依赖关系，确定适合多线程并行的循环层次；
+  \item 设计并实现 Pthread 版本和 OpenMP 版本的任务分配方案；
+  \item 在多线程版本中结合 AVX SIMD 内层向量化，形成线程级并行与数据级并行的组合优化；
+  \item 在不同矩阵规模和不同线程数下测试运行时间、加速比和正确性误差；
+  \item 比较 Pthread 与 OpenMP 的编程复杂度和性能差异，分析线程管理、同步和访存对性能的影响。
+\end{enumerate}
+
+\section{问题描述与串行算法}
+
+普通高斯消去法每轮选择第 $k$ 行作为主元行，先归一化主元行，再使用主元行消去下方各行。本文不考虑选主元，重点研究算法并行化结构。串行核心代码如代码 \ref{code:serial} 所示。
+
+\begin{lstlisting}[title=普通高斯消去串行核心代码,frame=trbl,language={C++},label={code:serial}]
+for (int k = 0; k < n; ++k) {
+    double pivot = A[k][k];
+    for (int j = k + 1; j < n; ++j) {
+        A[k][j] = A[k][j] / pivot;
+    }
+    A[k][k] = 1.0;
+
+    for (int i = k + 1; i < n; ++i) {
+        double factor = A[i][k];
+        for (int j = k + 1; j < n; ++j) {
+            A[i][j] = A[i][j] - factor * A[k][j];
+        }
+        A[i][k] = 0.0;
+    }
+}
+\end{lstlisting}
+
+外层 $k$ 循环存在强数据依赖，第 $k+1$ 轮必须等待第 $k$ 轮完成。因此本文不并行不同的 $k$ 轮，而是在每一轮内部并行处理 $i=k+1,\ldots,n-1$ 的若干行。对于固定的 $k$，不同的被消去行之间互不写同一内存区域，只共同读取主元行，所以适合按行划分任务。
+
+\section{Pthread 并行化设计}
+
+\subsection{任务划分策略}
+
+Pthread 版本采用按行循环划分任务。设线程总数为 $p$，线程编号为 $tid$。在第 $k$ 轮消去中，线程 $tid$ 负责如下行集合：
+\[
+ i = k + 1 + tid,\ k + 1 + tid + p,\ k + 1 + tid + 2p,\ldots
+\]
+这种循环划分方式实现简单，能够在不同线程之间分散矩阵下方行的更新任务。与水平连续分块相比，循环划分在后期剩余行数减少时仍能保持相对均匀的任务分配。
+
+\subsection{同步策略}
+
+每一轮 $k$ 需要两个同步点：线程 0 完成第 $k$ 行归一化后，其他线程才能读取主元行；所有线程完成本轮下方行消去后，才能进入下一轮。代码中使用互斥锁和条件变量实现自定义 barrier，避免依赖某些平台上不完整的 \texttt{pthread\_barrier\_t} 支持。核心结构如代码 \ref{code:pthread} 所示。
+
+\begin{lstlisting}[title=Pthread 每轮任务分配核心代码,frame=trbl,language={C++},label={code:pthread}]
+for (int k = 0; k < A.n; ++k) {
+    if (tid == 0) {
+        normalize_row(A, k);
+    }
+    barrier.wait();
+
+    for (int i = k + 1 + tid; i < A.n; i += thread_num) {
+        update_row(A, k, i);
+    }
+    barrier.wait();
+}
+\end{lstlisting}
+
+\section{OpenMP 并行化设计}
+
+OpenMP 版本使用持久并行区。所有线程进入同一个 \texttt{parallel} 区域，在每一轮中用 \texttt{single} 指令完成主元行归一化，再用 \texttt{omp for schedule(static)} 对下方行进行静态划分。这样可以避免在每一轮反复创建线程组。
+
+\begin{lstlisting}[title=OpenMP 每轮任务分配核心代码,frame=trbl,language={C++},label={code:omp}]
+#pragma omp parallel num_threads(thread_num)
+{
+    for (int k = 0; k < A.n; ++k) {
+        #pragma omp single
+        {
+            normalize_row(A, k);
+        }
+
+        #pragma omp for schedule(static)
+        for (int i = k + 1; i < A.n; ++i) {
+            update_row(A, k, i);
+        }
+    }
+}
+\end{lstlisting}
+
+OpenMP 版本代码更短，线程创建、任务划分和同步主要交给编译器与运行时系统完成。Pthread 版本控制更细，但需要手动管理线程、参数传递和 barrier。
+
+\section{与 AVX SIMD 的结合}
+
+多线程并行主要利用不同核心同时处理不同行，而 SIMD 并行主要利用一个核心内部的向量寄存器同时处理同一行中的多个列元素。两者可以叠加：外层把不同行分配给不同线程，内层用 AVX 更新每一行的连续列元素。
+
+AVX 行消去核心代码如代码 \ref{code:avx} 所示。
+
+\begin{lstlisting}[title=AVX 行消去核心代码,frame=trbl,language={C++},label={code:avx}]
+__m256d vfactor = _mm256_set1_pd(factor);
+for (; j <= n - 4; j += 4) {
+    __m256d target = _mm256_loadu_pd(&A[i][j]);
+    __m256d pivot_row = _mm256_loadu_pd(&A[k][j]);
+    __m256d result = _mm256_fnmadd_pd(vfactor, pivot_row, target);
+    _mm256_storeu_pd(&A[i][j], result);
+}
+\end{lstlisting}
+
+本项目实现了六个版本：\texttt{serial}、\texttt{serial\_avx}、\texttt{pthread}、\texttt{pthread\_avx}、\texttt{openmp}、\texttt{openmp\_avx}。其中带 \texttt{avx} 后缀的版本使用 AVX 内层向量化。
+
+\section{测试矩阵生成与正确性检验}
+
+直接生成随机矩阵可能导致不选主元的高斯消去出现零主元。为保证实验稳定，程序先生成主对角线非零的随机上三角矩阵 $U$，再通过若干次低编号行到高编号行的随机倍加构造单位下三角矩阵 $L$，最终得到
+\[
+ A = LU.
+\]
+由于 $U$ 的主对角线非零，$L$ 的主对角线为 1，该矩阵适合不选主元的高斯消去。程序以串行版本结果为参考，计算并行版本与串行版本之间的最大绝对误差：
+\[
+E_{max}=\max_{i,j}|A_{serial}(i,j)-A_{parallel}(i,j)|.
+\]
+
+\section{实验环境与运行方式}
+
+\begin{table}[H]
+\centering
+\caption{实验环境}
+\begin{tabular}{cc}
+\toprule
+项目 & 配置 \\
+\midrule
+开发环境 & VSCode + MSYS2 UCRT64 GCC \\
+操作系统 & Windows \\
+编译器 & g++，MSYS2 UCRT64 发行版 \\
+主要编译选项 & \texttt{-std=c++17 -O3 -march=native -fopenmp -pthread} \\
+计时方法 & \texttt{std::chrono::high\_resolution\_clock} \\
+重复次数 & 3 次，取中位数 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+在 VSCode 终端中可使用以下命令编译和运行：
+
+\begin{lstlisting}[title=Windows 下编译与运行命令,frame=trbl,language=bash]
+g++ -std=c++17 -O3 -march=native -fopenmp -pthread .\src\main.cpp -o gauss_mt.exe
+.\gauss_mt.exe --sizes 256,512,1024 --threads 1,2,4,8 --reps 3 --csv results.csv
+\end{lstlisting}
+
+生成汇编代码的命令如下：
+
+\begin{lstlisting}[title=生成汇编代码命令,frame=trbl,language=bash]
+g++ -std=c++17 -O3 -march=native -fopenmp -pthread -S .\src\main.cpp -o gauss_mt.s
+\end{lstlisting}
+
+\section{实验设计}
+
+主实验比较表 \ref{tab:versions} 中的版本，并在 $n=256,512,1024$ 三种矩阵规模和 $1,2,4,8$ 四种线程数下测试运行时间。
+
+\begin{table}[H]
+\centering
+\caption{算法版本说明}
+\label{tab:versions}
+\begin{tabular}{cc}
+\toprule
+版本 & 说明 \\
+\midrule
+\texttt{serial} & 串行基准版本 \\
+\texttt{serial\_avx} & 串行 + AVX 内层向量化 \\
+\texttt{pthread} & Pthread 多线程版本 \\
+\texttt{pthread\_avx} & Pthread + AVX 版本 \\
+\texttt{openmp} & OpenMP 多线程版本 \\
+\texttt{openmp\_avx} & OpenMP + AVX 版本 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+加速比定义为
+\[
+S=\frac{T_{serial}}{T_{parallel}}.
+\]
+主实验中的所有版本使用相同编译选项，以保证对比公平。\texttt{serial} 表示未使用手写多线程和手写 SIMD 的基准实现。
+
+\section{实验结果}
+
+程序运行后生成 \texttt{results.csv}。表 \ref{tab:results} 给出了完整的实验结果，表 \ref{tab:best} 汇总了各规模下每类算法的最短运行时间。
+
+\input{results_table.tex}
+
+\input{best_table.tex}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{thread_speedup.png}
+\caption{$n=1024$ 时不同线程数下的加速比}
+\label{fig:thread_speedup}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{thread_time.png}
+\caption{$n=1024$ 时不同线程数下的运行时间}
+\label{fig:thread_time}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{time_curve.png}
+\caption{不同矩阵规模下的运行时间对比}
+\label{fig:time_curve}
+\end{figure}
+
+\section{结果分析}
+
+从正确性看，所有版本的最大绝对误差均为 0，说明 Pthread、OpenMP 以及结合 AVX 的版本都没有改变最终消去结果，程序正确性满足实验要求。
+
+从性能看，本次测试中多线程版本没有随着线程数增加获得理想加速。以 $n=1024$ 为例，串行版本运行时间为 48.0032 ms，\texttt{pthread} 1 线程版本为 42.7917 ms，表现略好；但当线程数增加到 2、4、8 时，\texttt{pthread} 运行时间分别变为 59.8613 ms、77.9038 ms 和 153.8180 ms，速度反而下降。OpenMP 版本也呈现类似趋势，$n=1024$ 时 1、2、4、8 线程运行时间分别为 47.7291 ms、63.2186 ms、80.7584 ms 和 152.0460 ms。
+
+造成这一现象的主要原因是同步与调度开销较高。高斯消去外层 $k$ 循环不能并行，每一轮都需要在主元行归一化之后、下方行消去之后进行同步。本实验实现中每轮至少有两个同步点，$n=1024$ 时同步次数达到约 2048 次。随着 $k$ 增大，剩余可并行行数逐渐减少，后期并行度下降，线程等待比例增加。因此在当前测试规模和 Windows/MSYS2 运行环境下，多线程调度和 barrier 成本抵消了行更新并行带来的收益。
+
+AVX 与多线程结合的效果也不稳定。\texttt{serial\_avx} 在三个规模下均略快于 \texttt{serial}，例如 $n=1024$ 时运行时间从 48.0032 ms 降到 43.8743 ms，说明单线程 AVX 内层向量化本身是有效的。但 \texttt{pthread\_avx} 和 \texttt{openmp\_avx} 在多线程下并没有取得更好的结果，原因可能包括：AVX 增加了每个线程内部的访存压力；多个线程同时读取主元行并写不同目标行时，缓存层次和内存带宽成为瓶颈；同时线程同步成本没有减少。
+
+Pthread 与 OpenMP 的性能整体接近。在 $n=1024$、4 线程时，\texttt{pthread} 为 77.9038 ms，\texttt{openmp} 为 80.7584 ms；8 线程时二者分别为 153.8180 ms 和 152.0460 ms。OpenMP 的代码明显更简洁，适合快速表达并行循环；Pthread 版本代码更长，需要手写 barrier，但能更明确地控制任务划分方式。就本实验数据而言，二者的性能差异小于同步策略和线程数选择带来的影响。
+
+\section{汇编代码分析}
+
+通过生成并检查 \texttt{gauss\_mt.s}，可以观察到 SIMD 指令、OpenMP 运行时符号和 pthread 相关符号。表 \ref{tab:asm} 给出了部分统计结果。
+
+\input{asm_table.tex}
+
+其中 \texttt{vdivpd} 对应双精度向量除法，主要用于主元行归一化；\texttt{vfnmadd213pd} 和 \texttt{vfnmadd132pd} 对应融合负乘加，可以完成 $A[i][j]-\mathrm{factor}\times A[k][j]$ 的核心行消去；\texttt{vmovupd} 和 \texttt{vmovapd} 对应向量加载/存储。汇编中出现 \texttt{xmm} 和 \texttt{ymm} 寄存器，说明核心循环被编译为 SSE/AVX 相关向量指令；\texttt{GOMP} 与 \texttt{pthread} 符号的出现说明程序同时包含 OpenMP 运行时调用和 pthread 接口调用。
+
+\section{总结}
+
+本实验完成了普通高斯消去算法的基础 Pthread 和 OpenMP 并行化。通过分析算法依赖关系可知，外层 $k$ 循环存在前后依赖，不适合直接并行；每一轮中下方各行的消去任务相互独立，适合按行划分给不同线程。Pthread 版本采用持久线程和自定义 barrier，OpenMP 版本采用持久并行区和静态调度，两者都保证了主元行归一化和下方行消去之间的同步关系。
+
+实验结果说明，手写多线程并不一定带来加速。在本次测试规模下，频繁 barrier 同步、任务规模逐轮缩小、缓存与内存带宽压力等因素使得多线程版本随线程数增加反而变慢。单线程 AVX 版本能够取得小幅加速，但与多线程结合后仍受到同步和访存瓶颈限制。后续若继续优化，可以考虑按块划分矩阵、减少同步次数、使用分块 cache 优化、增大测试规模，或采用更接近 BLAS/LU 分解的 blocked Gaussian elimination 算法。
+
+\section*{附录：文件说明}
+\addcontentsline{toc}{section}{附录：文件说明}
+
+\begin{itemize}
+  \item \texttt{src/main.cpp}：完整 C++ 源代码；
+  \item \texttt{results.csv}：运行程序后生成的实验数据；
+  \item \texttt{gauss\_mt.s}：编译器生成的汇编代码；
+  \item \texttt{results\_table.tex}、\texttt{best\_table.tex}、\texttt{asm\_table.tex}：由实验数据生成的表格；
+  \item \texttt{images/thread\_speedup.png}、\texttt{images/thread\_time.png}、\texttt{images/time\_curve.png}：实验图像；
+  \item \texttt{scripts/csv\_to\_latex.py}：将 CSV 结果转换为 LaTeX 表格；
+  \item \texttt{scripts/plot\_results.py}：根据实验结果生成图像；
+  \item \texttt{README.md}：项目介绍、编译与运行说明。
+\end{itemize}
+
+\begin{thebibliography}{99}
+\bibitem{quinn} Michael J. Quinn. \textit{Parallel Computing: Theory and Practice}. McGraw-Hill, 1994.
+\bibitem{intel} Intel. Intel Intrinsics Guide. \url{https://www.intel.com/content/www/us/en/docs/intrinsics-guide/index.html}.
+\bibitem{openmp} OpenMP Architecture Review Board. OpenMP Application Programming Interface.
+\bibitem{pthread} IEEE and The Open Group. POSIX Threads Programming Interface.
+\end{thebibliography}
+
+\end{document}
